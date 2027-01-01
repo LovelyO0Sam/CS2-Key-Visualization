@@ -7,6 +7,7 @@ A Python script to generate keystroke and mouse-click overlay videos from Counte
 
 ## Features
 
+- Shows recorded WASD presses, including simultaneous keys and counter-strafes.
 - Uses game state properties (`is_walking`, `duck_amount`, `velocity_Z`) for accurate detection of walking, crouching, and jump events.
 - Generates a single MP4 video file containing keyboard and mouse inputs.
 - Supports two analysis modes: by round (`--rounds`) or by a specific tick range (`--ticks`).
@@ -34,8 +35,14 @@ A Python script to generate keystroke and mouse-click overlay videos from Counte
 
 2.  **Install Python packages:**
     ```sh
-    pip install -r requirements.txt
+    python -m pip install -r requirements.txt
     ```
+
+### WASD stays off while Shift and Ctrl work
+
+Run the installation command above again in the Python environment you use to render videos. This project requires `demoparser2>=0.42.2` to read movement buttons from newer CS2 demos. Then rerun your original command.
+
+If the parser reports no WASD presses for the player across the entire demo, the script warns you when it estimates movement from horizontal velocity and view direction. This estimate can differ from the actual keys during slides, jumps, or counter-strafes. It cannot recover missing mouse clicks or E presses.
 
 ---
 

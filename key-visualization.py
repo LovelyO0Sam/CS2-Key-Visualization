@@ -10,6 +10,48 @@ import time
 from argparse import ArgumentParser
 import traceback
 
+MOVEMENT_KEYS = ['FORWARD', 'LEFT', 'BACK', 'RIGHT']
+
+
+def prepare_player_ticks(ticks):
+    """Choose the movement source for the whole player before slicing clips."""
+    ticks = ticks.sort_values('tick', kind='stable')
+    for key in MOVEMENT_KEYS + ['FIRE', 'RIGHTCLICK', 'USE', 'is_walking', 'is_airborne']:
+        ticks[key] = ticks[key].eq(True).fillna(False) if key in ticks else False
+    for key in ['duck_amount', 'velocity_Z']:
+        if key in ticks:
+            ticks[key] = pd.to_numeric(ticks[key], errors='coerce').fillna(0)
+    ticks['was_airborne'] = ticks['is_airborne'].shift(1, fill_value=False)
+
+    # Keep releases and counter-strafes intact even when the player is sliding.
+    if ticks[MOVEMENT_KEYS].any().any():
+        return ticks
+
+    if not {'velocity_X', 'velocity_Y', 'yaw'}.issubset(ticks.columns):
+        print("Warning: No WASD input or movement data. Check your demoparser2 version.")
+        return ticks
+
+    vx, vy, yaw = (pd.to_numeric(ticks[key], errors='coerce')
+                   for key in ['velocity_X', 'velocity_Y', 'yaw'])
+    yaw = np.deg2rad(yaw)
+    # In CS2, yaw 0 faces +X and positive yaw turns towards +Y (left).
+    forward = vx * np.cos(yaw) + vy * np.sin(yaw)
+    left = vy * np.cos(yaw) - vx * np.sin(yaw)
+    speed = np.hypot(vx, vy)
+    # Ignore small drifts and discontinuities such as respawn teleports.
+    moving = (speed > 10) & (speed < 3500) & yaw.notna()
+    if 'is_alive' in ticks:
+        moving &= ticks['is_alive'].eq(True)
+    # Split the circle into eight sectors, including diagonals.
+    threshold = speed * np.sin(np.pi / 8)
+    if moving.any():
+        print("Warning: No WASD presses found. Estimating movement from velocity and yaw. "
+              "For recorded inputs, run python -m pip install -r requirements.txt.")
+        for key, component in zip(MOVEMENT_KEYS, (forward, left, -forward, -left)):
+            ticks[key] = (moving & (component > threshold)).fillna(False)
+    return ticks
+
+
 def get_round_timings(parser: DemoParser):
     print("Parsing game events to identify rounds...")
     try:
@@ -70,10 +112,8 @@ def generate_video_chunk(ticks_df, output_path, tickrate):
         current_time_in_clip = frame_index / fps
         target_tick = start_tick + int(current_time_in_clip * tickrate)
         
-        try:
-            row = ticks_df.asof(target_tick)
-        except KeyError:
-            continue
+        # DataFrame.asof skips entire ticks if any unrelated field is null.
+        row = ticks_df.iloc[ticks_df.index.searchsorted(target_tick, side='right') - 1]
 
         frame = np.full((height, width, 3), BG_COLOR, dtype=np.uint8)
         
@@ -152,17 +192,19 @@ if __name__ == '__main__':
         tick_parser = DemoParser(args.demo_path)
         
         all_ticks_df = tick_parser.parse_ticks(
-            wanted_props=["FORWARD", "LEFT", "RIGHT", "BACK", "FIRE", "RIGHTCLICK", 
-                          "USE", "is_walking", "duck_amount", "is_airborne", "velocity_Z", "tick", "name"]
+            wanted_props=MOVEMENT_KEYS + ["FIRE", "RIGHTCLICK", "USE", "is_walking", "duck_amount",
+                                          "is_airborne", "velocity_Z", "velocity_X", "velocity_Y",
+                                          "yaw", "is_alive", "tick", "name"]
         )
         del tick_parser
 
-        player_ticks_df = all_ticks_df[all_ticks_df['name'] == args.player_name].copy()
+        player_ticks_df = all_ticks_df[all_ticks_df['name'] == args.player_name]
+        del all_ticks_df
         if player_ticks_df.empty:
             print(f"Error: No data found for player '{args.player_name}'. Please check the name for case sensitivity.")
             sys.exit(1)
 
-        player_ticks_df['was_airborne'] = player_ticks_df['is_airborne'].shift(1).fillna(False)
+        player_ticks_df = prepare_player_ticks(player_ticks_df)
 
         if args.ticks:
             print("\n--- Processing in Tick Range Mode ---")
